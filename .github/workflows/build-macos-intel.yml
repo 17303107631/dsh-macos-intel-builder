@@ -87,6 +87,19 @@ jobs:
       - name: Check packaging toolchain
         run: pnpm run package:desktop:mac:x64:unsigned -- --check
 
+      # 仅放宽官方 CI 冒烟自检中 LibreOffice 转换的 60s 超时，避免 4 核 Intel runner 偶发超时；不改动打包进 DMG 的应用代码。
+      - name: Relax CI smoke timeout for Intel runner
+        run: |
+          python3 - <<'PY'
+          p = 'apps/desktop/scripts/smoke-runtime.ts'
+          s = open(p).read()
+          old = "'- id: webserver\\n  config:\\n    host: 127.0.0.1\\n    port: 0\\n'"
+          new = "'- id: webserver\\n  config:\\n    host: 127.0.0.1\\n    port: 0\\n- id: office-kit\\n  config:\\n    timeoutMs: 300000\\n'"
+          assert old in s, 'smoke patch anchor not found'
+          open(p, 'w').write(s.replace(old, new, 1))
+          print('CI smoke timeout raised to 300000 ms')
+          PY
+
       - name: Build unsigned macOS Intel installer
         run: pnpm run package:desktop:mac:x64:unsigned
 
