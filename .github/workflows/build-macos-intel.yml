@@ -1,0 +1,172 @@
+name: Build DeepSeek Harness · macOS Intel (x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: '官方源码 tag 或分支（默认最新版 RC）'
+        type: string
+        required: true
+        default: 'dsh-v0.3.0-rc.5'
+      create_release:
+        description: '构建完成后创建 GitHub Release 并附上 DMG / ZIP / SHA256SUMS'
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsh-macos-intel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Package macOS x64 DMG
+    # 官方 CI 使用带 Apple 签名证书的自托管 ARM64 runner；这里改用 GitHub 官方托管的 Intel 机型做未签名本地构建。
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      SOURCE_REF: ${{ inputs.source_ref || 'dsh-v0.3.0-rc.5' }}
+      DSH_TELEMETRY_DISABLED: '1'
+      LEFTHOOK: '0'
+      DSH_DESKTOP_TARGET_PLATFORM: darwin
+      DSH_DESKTOP_TARGET_ARCH: x64
+    steps:
+      - name: Verify Intel build host
+        run: |
+          echo "uname -m: $(uname -m)"
+          test "$(uname -m)" = "x86_64"
+
+      - name: Checkout official DeepSeek Harness
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate source ref and read version
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "Official dsh version: $VERSION"
+          echo "DSH_VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [[ "$SOURCE_REF" == dsh-v* ]]; then
+            if [[ "$SOURCE_REF" != "dsh-v$VERSION" ]]; then
+              echo "::error::Tag $SOURCE_REF does not match package.json version $VERSION"
+              exit 1
+            fi
+            TAG_COMMIT="$(git rev-parse --verify "refs/tags/$SOURCE_REF^{commit}")"
+            HEAD_COMMIT="$(git rev-parse HEAD)"
+            if [[ "$TAG_COMMIT" != "$HEAD_COMMIT" ]]; then
+              echo "::error::Checkout HEAD does not match tag $SOURCE_REF"
+              exit 1
+            fi
+          fi
+          if ! grep -q 'resolveDesktopBuildTarget' apps/desktop/scripts/prepare-macos-ci.mjs; then
+            echo "::error::Source is too old for Intel macOS CI packaging"
+            exit 1
+          fi
+
+      - name: Setup pnpm (locked version)
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check packaging toolchain
+        run: pnpm run package:desktop:mac:x64:unsigned -- --check
+
+      - name: Build unsigned macOS Intel installer
+        run: pnpm run package:desktop:mac:x64:unsigned
+
+      - name: Collect and verify artifacts
+        id: collect
+        run: |
+          OUT="apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts"
+          echo "Artifacts in $OUT:"
+          ls -lh "$OUT"
+          DMG="$(find "$OUT" -maxdepth 1 -name '*.dmg' -print -quit)"
+          ZIP="$(find "$OUT" -maxdepth 1 -name '*.zip' -print -quit)"
+          test -n "$DMG" || { echo "::error::DMG not found"; exit 1; }
+          test -s "$DMG" || { echo "::error::DMG is empty"; exit 1; }
+          test -n "$ZIP" || { echo "::error::ZIP not found"; exit 1; }
+          test -s "$ZIP" || { echo "::error::ZIP is empty"; exit 1; }
+          shasum -a 256 "$DMG" "$ZIP" | tee SHA256SUMS.txt
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=$(basename "$DMG")" >> "$GITHUB_OUTPUT"
+          echo "zip_name=$(basename "$ZIP")" >> "$GITHUB_OUTPUT"
+
+      - name: Verify DMG contains an x86_64 application
+        run: |
+          DMG="${{ steps.collect.outputs.dmg }}"
+          MOUNT="$(hdiutil attach -nobrowse -noautoopen -plist "$DMG" \
+            | plutil -convert json -o - - \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const d=JSON.parse(s);const e=(d['system-entities']||[]).find(x=>x.mountpoint);if(!e)process.exit(1);console.log(e.mountpoint)})")"
+          trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true' EXIT
+          APP="$(find "$MOUNT" -maxdepth 2 -name '*.app' -print -quit)"
+          test -n "$APP" || { echo "::error::No .app inside DMG"; exit 1; }
+          EXEC="$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")"
+          BIN="$APP/Contents/MacOS/$EXEC"
+          lipo -info "$BIN"
+          lipo -info "$BIN" | grep -q 'x86_64' || { echo "::error::Binary is not Intel x86_64"; exit 1; }
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-${{ env.DSH_VERSION }}-mac-x64-unsigned-dmg
+          path: ${{ steps.collect.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-${{ env.DSH_VERSION }}-mac-x64-unsigned-zip
+          path: ${{ steps.collect.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ env.DSH_VERSION }}-${{ github.run_number }}
+          name: DeepSeek Harness ${{ env.DSH_VERSION }} · macOS Intel (x64)
+          body: |
+            由官方源码 `deepseek-ai/deepseek-harness` @ `${{ env.SOURCE_REF }}` 通过 GitHub Actions (`macos-15-intel`) 构建。
+
+            - 产物：DMG（拖入 Applications 安装）+ ZIP（更新包）
+            - 架构：Intel x86_64（已用 `lipo -info` 校验）
+            - 签名：**未签名、未公证**（无 Apple Developer 证书）。首次打开若被 Gatekeeper 拦截，请执行：
+
+              ```bash
+              xattr -cr "/Applications/DeepSeek Harness.app"
+              ```
+
+              然后在「系统设置 → 隐私与安全性」中允许打开，或右键 → 打开。
+
+            校验：`shasum -a 256 -c SHA256SUMS.txt`
+          files: |
+            ${{ steps.collect.outputs.dmg }}
+            ${{ steps.collect.outputs.zip }}
+            SHA256SUMS.txt
