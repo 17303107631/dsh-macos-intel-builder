@@ -1,6 +1,6 @@
 # DeepSeek Harness · macOS Intel 构建仓库
 
-本仓库不存放官方源码，只用 GitHub Actions 从官方仓库 `deepseek-ai/deepseek-harness` 拉取指定 tag 的源码，在 Intel macOS runner (`macos-15-intel`) 上构建 **Intel (x86_64)** 的安装包（DMG + 更新 ZIP）。
+本仓库不存放官方源码，只用 GitHub Actions 从官方仓库 `deepseek-ai/deepseek-harness` 拉取指定 tag 的源码，在 Intel macOS runner (`macos-15-intel`) 上构建 **Intel (x86_64)** 的 DMG 安装包。
 
 默认源码版本：`dsh-v0.3.0-rc.5`（当前最新 RC，对应 npm `next` 通道）。
 
@@ -12,7 +12,7 @@
 
 1. 打开本仓库 **Actions → Build DeepSeek Harness · macOS Intel (x64) → Run workflow**
 2. `source_ref`：填官方 tag（如 `dsh-v0.3.0-rc.5`）或分支；默认最新 RC
-3. `create_release`：勾选后自动生成 GitHub Release 并附带 DMG / ZIP / SHA256SUMS
+3. `create_release`：勾选后自动生成 GitHub Release 并附带 DMG / SHA256SUMS
 
 也可以直接向 `main` 分支 push 触发构建（不自动创建 Release）。构建完成后可在 Actions 的 Artifacts 或 Release 页面下载。
 
