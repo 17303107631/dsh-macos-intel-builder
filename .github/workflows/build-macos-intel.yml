@@ -121,7 +121,7 @@ jobs:
           DMG="${{ steps.collect.outputs.dmg }}"
           MOUNT="$(hdiutil attach -nobrowse -noautoopen -plist "$DMG" \
             | plutil -convert json -o - - \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const d=JSON.parse(s);const e=(d['system-entities']||[]).find(x=>x.mountpoint);if(!e)process.exit(1);console.log(e.mountpoint)})")"
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const d=JSON.parse(s);const e=(d['system-entities']||[]).find(x=>x['mount-point']);if(!e)process.exit(1);console.log(e['mount-point'])})")"
           trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true' EXIT
           APP="$(find "$MOUNT" -maxdepth 2 -name '*.app' -print -quit)"
           test -n "$APP" || { echo "::error::No .app inside DMG"; exit 1; }
